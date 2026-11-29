@@ -434,6 +434,21 @@
   const openSetup = () => { if (!run && !els.setup.open) { renderEditor(); els.setup.showModal(); } };
   for (const dlg of [els.setup, els.note, els.journal])   // a tap on the backdrop closes the dialog
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  // iPhone: the keyboard covers the page instead of resizing it, so a sheet pinned to the bottom ends up under it.
+  // While the keyboard is up, lift the open sheet to the bottom of what is visible and cap it to that height.
+  const vv = window.visualViewport;
+  if (vv) {
+    const fit = () => {
+      for (const dlg of [els.setup, els.note, els.journal]) {
+        const kb = dlg.open ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+        dlg.classList.toggle("kb", kb > 80);
+        dlg.style.setProperty("--kb", `${Math.round(kb)}px`);
+        dlg.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+      }
+    };
+    vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit);
+    for (const dlg of [els.setup, els.note, els.journal]) dlg.addEventListener("close", fit);
+  }
   new MutationObserver(() => { if (!view.hidden) openSetup(); }).observe(view, { attributes: true, attributeFilter: ["hidden"] });
 
   view.addEventListener("click", (e) => {

@@ -518,7 +518,8 @@ button.cite { text-decoration: underline; text-underline-offset: 3px; }
   box-shadow: 0 24px 64px rgb(0 0 0 / 18%); overflow: hidden;
 }
 .t-setup[open] { display: flex; flex-direction: column; animation: t-rise .36s var(--ease); }
-.t-setup::backdrop { background: rgb(20 16 12 / 42%); backdrop-filter: blur(3px); }
+.t-setup::backdrop { background: rgb(20 16 12 / 42%); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+html:has(dialog[open]) { overflow: hidden; }   /* the page behind an open sheet stays put */
 @keyframes t-rise { from { opacity: 0; transform: translateY(16px); } }
 .t-setup-head { display: flex; align-items: flex-start; gap: 12px; padding: 20px 16px 12px 20px; }
 .t-setup-head > .ico { width: 28px; height: 28px; margin-top: 2px; color: var(--sit); flex: none; }
@@ -574,9 +575,17 @@ button.cite { text-decoration: underline; text-underline-offset: 3px; }
   .t-edit .kind { flex: 1 1 0; width: auto; min-width: 0; padding: 0 10px; white-space: nowrap; overflow: hidden; }
   .t-presets { grid-template-columns: 1fr; }
   .preset { flex-direction: row; justify-content: space-between; align-items: baseline; }
-  .t-setup { width: 100%; max-width: 100%; margin: auto 0 0; border-width: 1px 0 0; border-radius: 20px 20px 0 0; max-height: 90vh; max-height: 90dvh; }
-  .t-setup-body { padding: 4px 16px 16px; }
-  .t-setup-foot { padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); }
+  /* phones: a sheet pinned to the bottom of what is visible. The whole sheet scrolls, its head and its button row
+     stick, so nothing can be pushed out (iPhone Safari does not shrink a flex child under max-height, and its vh is
+     the tallest viewport). A % height is the visible area on iPhone too; .kb lifts the sheet above the keyboard. */
+  .t-setup { position: fixed; inset: auto 0 0 0; width: 100%; max-width: 100%; margin: 0; border-width: 1px 0 0; border-radius: 20px 20px 0 0;
+    max-height: 90vh; max-height: calc(100% - 24px - env(safe-area-inset-top)); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .t-setup[open] { display: block; }
+  .t-setup.kb { bottom: var(--kb, 0px); max-height: calc(var(--vvh, 100%) - 8px); }
+  .t-setup-head { position: sticky; top: 0; z-index: 1; background: var(--bg); }
+  .t-setup-body { overflow: visible; padding: 4px 16px 16px; }
+  .t-setup-foot { position: sticky; bottom: 0; z-index: 1; background: var(--bg); padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); }
+  .t-setup.kb .t-setup-foot { padding-bottom: 12px; }
 }
 @media (max-width: 400px) { .t-edit .unit { display: none; } }   /* the total below still says นาที */
 @media (max-width: 340px) { .t-edit .kind { font-size: .85em; padding: 0 8px; gap: 6px; } }
