@@ -437,8 +437,8 @@ $("#new-chat").addEventListener("click", () => {
   input.focus();
 });
 
-// ---------- left tabs: chat / short dramas / meditation timer ----------
-const VIEWS = ["chat", "drama", "timer"];
+// ---------- left tabs: chat / short dramas / chanting / meditation timer ----------
+const VIEWS = ["chat", "drama", "chant", "timer"];
 function showView(name) {
   if (!VIEWS.includes(name)) name = "chat";
   for (const v of VIEWS) $(`#view-${v}`).hidden = v !== name;
@@ -588,6 +588,31 @@ document.addEventListener("click", (e) => {
   }
   const video = e.target.closest(".reel-video");
   if (video) { if (video.paused) playReel(video); else video.pause(); }
+});
+
+// the chanting tab: a Pali line may wrap only between its words (the browser's Thai dictionary does not know Pali,
+// so it would break inside one)
+for (const line of document.querySelectorAll(".pali")) for (const node of [...line.childNodes]) {
+  if (node.nodeType !== Node.TEXT_NODE) continue;
+  const frag = document.createDocumentFragment();
+  for (const part of node.textContent.split(/(\s+)/)) {
+    if (!part) continue;
+    if (/^\s+$/.test(part)) { frag.append(part); continue; }
+    const w = document.createElement("span"); w.className = "w"; w.textContent = part; frag.append(w);
+  }
+  node.replaceWith(frag);
+}
+// the chanting tab: the Thai meaning under each verse can be hidden (remembered on this device)
+const chantMean = $("#chant-mean");
+function showMeaning(on) {
+  $("#view-chant").classList.toggle("no-mean", !on);
+  chantMean.setAttribute("aria-pressed", String(on));
+}
+try { showMeaning(localStorage.getItem("chantMeaning") !== "0"); } catch { /* storage unavailable */ }
+chantMean.addEventListener("click", () => {
+  const on = chantMean.getAttribute("aria-pressed") !== "true";
+  showMeaning(on);
+  try { localStorage.setItem("chantMeaning", on ? "1" : "0"); } catch { /* ignore */ }
 });
 
 // ---------- text size (for older readers) ----------

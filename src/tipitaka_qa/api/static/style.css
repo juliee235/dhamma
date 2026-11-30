@@ -762,3 +762,34 @@ body[data-tab="timer"] .t-guide { padding: 24px; border-radius: 16px; background
 @media (max-width: 900px) {   /* the menu is a bar along the bottom here: frosted so the pond still shows through */
   body[data-tab="timer"] .sidenav { background: color-mix(in srgb, var(--bg) 62%, transparent); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
 }
+
+/* ================= chanting before meditation ================= */
+.chant { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; }
+.chant-inner { max-width: 620px; margin: 0 auto; padding: 24px 20px 64px; }
+.chant-head { text-align: center; }
+.chant-head .t-title { margin: 8px 0 12px; font-size: 1.05em; color: var(--text); }
+.chant-head p { margin: 0 0 16px; color: var(--muted); font-size: .92em; line-height: 1.75; text-align: left; }
+.chant-toggle { min-height: 40px; padding: 0 18px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--muted); font: inherit; font-size: .85em; cursor: pointer; }
+.chant-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.chant-toggle:focus-visible, .chant-go:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chant-part { margin-top: 28px; padding-top: 28px; border-top: 1px solid var(--border); text-align: center; }
+.chant-part h2 { margin: 0 0 16px; font: 600 1.15em/1.5 var(--serif); }
+.chant-part h3 { margin: 24px 0 6px; font: 500 1em/1.5 var(--serif); color: var(--accent); }
+.chant-part .times { margin-left: 6px; color: var(--muted); font-size: .75em; font-weight: 400; }
+.chant .cite { vertical-align: baseline; }
+.chant-verse { margin: 0 0 20px; }
+.pali { margin: 0 0 6px; font: 500 1.3em/1.95 var(--serif); }
+.bow { color: var(--muted); font-size: .62em; font-weight: 400; white-space: nowrap; }
+.mean { max-width: 34em; margin: 0 auto; color: var(--muted); font-size: .9em; line-height: 1.75; }
+.chant.no-mean .mean { display: none; }
+.chant-foot { margin-top: 28px; padding-top: 28px; border-top: 1px solid var(--border); color: var(--muted); text-align: center; }
+.chant-foot p { margin: 0 0 14px; }
+.chant-go { display: inline-flex; align-items: center; min-height: 52px; padding: 0 28px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-weight: 600; text-decoration: none; }
+@media (max-width: 600px) { .chant-inner { padding: 16px 16px 48px; } .pali { font-size: 1.18em; } }
+.pali .w { white-space: nowrap; }
+/* four tabs on a narrow phone: the icon above its name, so no name breaks across two lines */
+@media (max-width: 380px) { .sidenav a { flex-direction: column; gap: 2px; font-size: .72em; white-space: nowrap; } }
+.chant-tools { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.chant-jump { display: inline-flex; align-items: center; text-decoration: none; }
+.chant-after { margin: 48px 0 0; padding-top: 28px; border-top: 3px double var(--border); text-align: center; font: 500 1.05em/1.5 var(--serif); color: var(--muted); scroll-margin-top: 12px; }
+.chant-after + .chant-part { border-top: 0; margin-top: 8px; }

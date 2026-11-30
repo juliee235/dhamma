@@ -221,11 +221,14 @@ PAGES = {
     "/timer": ("จับเวลาเดินจงกรมและนั่งสมาธิ · พระไตรปิฎก AI",
                "นาฬิกาจับเวลาภาวนาฟรี ตั้งรอบเดินจงกรมและนั่งสมาธิ เช่น เดิน 20 นั่ง 20 "
                "มีเสียงระฆังและเสียงบอกเมื่อเปลี่ยนอิริยาบถ ใช้บนมือถือได้ ไม่ต้องติดตั้งแอป"),
+    "/chant": ("สวดมนต์ก่อนนั่งสมาธิ รับศีล ๕ และแผ่เมตตา · บทสวดพร้อมคำแปล · พระไตรปิฎก AI",
+               "บทสวดก่อนภาวนา คำกราบพระ นะโม ไตรสรณคมน์ ศีล ๕ อิติปิ โส "
+               "และบทแผ่เมตตาให้ตนเองและสรรพสัตว์ อุทิศส่วนบุญ (อิทัง เม มาตาปิตูนัง) หลังภาวนา พร้อมคำแปลและเล่มข้อในพระไตรปิฎกที่เป็นที่มา"),
     "/drama": ("ละครสั้นจากพระไตรปิฎก · องคุลิมาล พระเทวทัต",
                "ละครสั้นแนวตั้งเล่าเรื่องจากพระไตรปิฎกตามตัวบท เช่น องคุลิมาล และพระเทวทัต "
                "แต่ละตอนบอกเล่มและข้อที่มา กดอ่านตัวบทต้นฉบับได้"),
 }
-VIEW_OF = {"/": "chat", "/timer": "timer", "/drama": "drama"}
+VIEW_OF = {"/": "chat", "/timer": "timer", "/chant": "chant", "/drama": "drama"}
 DRAMAS = json.loads((STATIC / "dramas.json").read_text(encoding="utf-8"))
 # each episode has its own page at /drama/<video file name>, e.g. /drama/angulimala-1
 EPISODES = {Path(e["video"]).stem: (s, i, e) for s in DRAMAS for i, e in enumerate(s["episodes"])}
@@ -287,6 +290,11 @@ def index() -> HTMLResponse:
 @app.get("/timer")
 def timer_page() -> HTMLResponse:
     return page("/timer")
+
+
+@app.get("/chant")
+def chant_page() -> HTMLResponse:
+    return page("/chant")
 
 
 @app.get("/drama")

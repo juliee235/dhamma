@@ -198,7 +198,7 @@ def test_pages_render_whole():
     sm = client.get("/sitemap.xml")
     assert sm.status_code == 200 and sm.headers["content-type"].startswith("application/xml")
     paths = [u.removeprefix(server.SITE) or "/" for u in re.findall(r"<loc>([^<]+)</loc>", sm.text)]
-    assert {"/", "/timer", "/drama", "/about", "/drama/angulimala-1"} <= set(paths)
+    assert {"/", "/timer", "/chant", "/drama", "/about", "/drama/angulimala-1"} <= set(paths)
     for path in paths:
         html = client.get(path).text
         assert not re.search(r"__[A-Za-z_]+__|<!--(PAGE_JSONLD|DRAMA_ABOUT)-->", html), path
