@@ -168,6 +168,10 @@ def test_plan_parses_kind_and_lines_and_survives_failure(monkeypatch):
     assert core.plan("x") == ("dhamma", ["อานิสงส์แห่งทาน"])
     monkeypatch.setattr(core, "get_llm", lambda **kw: FakeLLM("**OFF**"))
     assert core.plan("เขียนโค้ดให้หน่อย") == ("off", [])
+    # the model's ABOUT counts only when the question names the system
+    monkeypatch.setattr(core, "get_llm", lambda **kw: FakeLLM("ABOUT"))
+    assert core.plan("วิธีตั้งจิต เวลาทำทาน") == ("dhamma", [])
+    assert core.plan("เว็บนี้มีข้อมูลอะไรบ้าง") == ("about", [])
 
     class Boom:
         def invoke(self, msgs):

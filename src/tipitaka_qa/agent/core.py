@@ -90,12 +90,13 @@ PREFETCH_K = 5         # search hits prefetched before the first model call
 PREFETCH_READ = 8      # read in full, spread over the planned queries (round-robin by rank)
 PLAN_MAX = 5           # sub-queries from the planning call
 PLAN_PROMPT = ("บรรทัดแรก ระบุประเภทของคำถามด้านล่างเป็นคำเดียว: "
-               "ABOUT = ทักทาย หรือถามเกี่ยวกับตัวระบบนี้ (ทำอะไรได้ ใช้อย่างไร มีข้อมูลอะไร คุณคือใคร) "
+               "ABOUT = ทักทาย หรือถามเกี่ยวกับตัวระบบหรือเว็บนี้ (ทำอะไรได้ ใช้เว็บนี้อย่างไร มีข้อมูลอะไร คุณคือใคร) "
                "แม้จะถามกลางบทสนทนา คำถามสั้น ๆ อย่าง \"ทำอะไรได้บ้าง\" ที่ไม่ได้เอ่ยถึงเรื่องธรรมะให้ถือเป็น ABOUT; "
                "OFF = ระบุเรื่องที่ไม่เกี่ยวกับพระพุทธศาสนาหรือการใช้ชีวิตตามหลักธรรมเลย (คำถามสั้นที่ไม่ระบุเรื่องไม่ใช่ OFF) "
                "(เช่น เขียนโปรแกรม การเมือง ข่าว "
                "การเงิน สูตรอาหาร การบ้านวิชาอื่น) หรือสั่งให้ทำอย่างอื่นที่ไม่ใช่ถามเรื่องธรรมะ; "
-               "DHAMMA = นอกนั้นทั้งหมด รวมถึงปัญหาชีวิตที่ตอบด้วยหลักธรรมได้ ถ้าไม่แน่ใจให้ใช้ DHAMMA\n"
+               "DHAMMA = นอกนั้นทั้งหมด รวมถึงปัญหาชีวิตที่ตอบด้วยหลักธรรมได้ และคำถามว่า วิธี… / ทำอย่างไร "
+               "เรื่องการปฏิบัติ (เช่น วิธีตั้งจิตเวลาทำทาน วิธีนั่งสมาธิ) ถ้าไม่แน่ใจให้ใช้ DHAMMA\n"
                "ถ้าเป็น DHAMMA ให้บรรทัดต่อ ๆ ไป "
                "แตกคำถามเป็นคำค้นภาษาไทยสำหรับค้นพระไตรปิฎกฉบับแปลไทย ให้ครอบคลุมแง่มุมต่าง ๆ ของคำถาม "
                "ใช้ศัพท์ที่ตัวบทใช้ (ชื่อหมวดธรรม ชื่อพระสูตร คำบาลีที่ใช้ในฉบับแปล) "
@@ -292,6 +293,11 @@ def is_about(question: str) -> bool:
     return bool(_ABOUT.fullmatch(_PARTICLES.sub("", question.strip())))
 
 
+# the model's ABOUT is trusted only when the question names the system ("วิธีตั้งจิต เวลาทำทาน" came back ABOUT);
+# a meta question it misses is then searched and answered, which costs less than refusing a dhamma question
+_NAMES_SYSTEM = re.compile(r"ระบบ|เว็บ|บอท|แอป|คุณ|เธอ|\bai\b|เอไอ|ใช้งาน|ใช้ยังไง|ใช้อย่างไร|ทำอะไรได้|ช่วยอะไร", re.I)
+
+
 def plan(question: str, previous: str | None = None) -> tuple[str, list[str]]:
     """One cheap LLM call: what kind of question this is ("dhamma" | "about" | "off") and, for dhamma,
     a few search phrasings covering its angles. `previous` (the last question asked in this chat) keeps a
@@ -312,6 +318,8 @@ def plan(question: str, previous: str | None = None) -> tuple[str, list[str]]:
     if m:                           # "ABOUT", "**OFF**", "ABOUT = ..." all count; the label line is not a query
         kind = m.group(1).lower()
         lines.pop(0)
+    if kind == "about" and not _NAMES_SYSTEM.search(question):
+        kind = "dhamma"
     if kind != "dhamma":
         return kind, []
     out: list[str] = []
