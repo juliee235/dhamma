@@ -1,5 +1,5 @@
 """Agent harness behaviour without calling the LLM."""
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langgraph.errors import GraphRecursionError
 
 from tipitaka_qa.agent import core
@@ -42,30 +42,43 @@ class AnswerAgent:
         yield "updates", {"model": {"messages": [AIMessage("หายใจ [เล่ม 10 ข้อ 274] เวทนา [เล่ม 10 ข้อ 288]")]}}
 
 
+class StreamingAgent:
+    """Reads 10:274, then streams its answer in small chunks: one line on 10:274, one on 10:288 (never read)."""
+    TEXT = "หายใจ “มีสติหายใจออก” [เล่ม 10 ข้อ 274]\nเวทนา [เล่ม 10 ข้อ 288]"
+
+    def stream(self, inputs, stream_mode, config):
+        call = AIMessage("", tool_calls=[{"name": "get_passage", "args": {"ref": "10:274"}, "id": "c1"}])
+        yield "updates", {"model": {"messages": [call]}}
+        yield "updates", {"tools": {"messages": [
+            ToolMessage("[เล่ม 10 ข้อ 274] มีสติหายใจออก", tool_call_id="c1", name="get_passage")]}}
+        for i in range(0, len(self.TEXT), 5):
+            yield "messages", (AIMessageChunk(content=self.TEXT[i:i + 5]), {})
+        yield "updates", {"model": {"messages": [AIMessage(self.TEXT)]}}
+
+
 def _lookup(refs):
     return {r: {**PASSAGE, "ref": r} for r in refs if r in ("10:274", "10:288")}
 
 
-def test_unread_citation_is_read_and_revised(monkeypatch):
-    monkeypatch.setattr(core, "get_agent", lambda: AnswerAgent())
+def test_a_line_on_an_unread_paragraph_is_never_shown(monkeypatch):
+    monkeypatch.setattr(core, "get_agent", lambda: StreamingAgent())
     monkeypatch.setattr("tipitaka_qa.graph.queries.get_passages", _lookup)
-    monkeypatch.setattr(core, "_fetch_unread", lambda res: [("get_passage", "[เล่ม 10 ข้อ 288] เสวยสุขเวทนา")])
-    seen = {}
+    events = list(core.stream_ask("ถาม", use_prefetch=False))
+    shown = "".join(e["text"] for e in events if e["type"] == "token")
+    assert shown == "หายใจ “มีสติหายใจออก” [เล่ม 10 ข้อ 274]\n"
+    assert "notice" not in [e["type"] for e in events]       # no second model call to check it
+    assert events[-1]["result"].raw_answer == shown.strip()
 
-    def fake_revise(q, answer, idx, fetched, invalid, bad_quotes, quote_texts):
-        seen["fetched"] = fetched
-        return answer
-    monkeypatch.setattr(core, "_revise", fake_revise)
-    result = list(core.stream_ask("ถาม", use_prefetch=False))[-1]["result"]
-    assert seen["fetched"]                                   # the unread paragraph was fetched
-    assert {c.status for c in result.cards} == {"verified"}  # and now counts as read
+
+def test_a_quote_not_in_the_text_read_loses_its_quote_marks():
+    read, texts = {"10:274"}, ["[เล่ม 10 ข้อ 274] มีสติหายใจออก"]
+    out, _ = core._clean("สอน “ถ้อยคำที่ไม่มีในตัวบท” และ “มีสติหายใจออก” [เล่ม 10 ข้อ 274]", read, texts)
+    assert out == "สอน ถ้อยคำที่ไม่มีในตัวบท และ “มีสติหายใจออก” [เล่ม 10 ข้อ 274]"
 
 
 def test_citations_that_stay_unread_are_dropped(monkeypatch):
     monkeypatch.setattr(core, "get_agent", lambda: AnswerAgent())
     monkeypatch.setattr("tipitaka_qa.graph.queries.get_passages", _lookup)
-    monkeypatch.setattr(core, "_fetch_unread", lambda res: [])
-    monkeypatch.setattr(core, "_revise", lambda q, answer, *rest: answer)
     result = list(core.stream_ask("ถาม", use_prefetch=False))[-1]["result"]
     assert "288" not in result.raw_answer and "[เล่ม 10 ข้อ 274]" in result.raw_answer
     assert [c.status for c in result.cards] == ["verified"]
@@ -104,26 +117,16 @@ def test_recursion_limit_falls_back_to_a_verified_answer(monkeypatch):
 
 
 def test_unsupported_line_is_removed_with_its_citation():
-    result = type("R", (), {"cards": [type("C", (), {"ref": "10:288", "status": "unread"})()]})()
     answer = "สรุป [เล่ม 10 ข้อ 274]\n- เวทนา [เล่ม 10 ข้อ 288]\n- จิต [เล่ม 10 ข้อ 274][เล่ม 10 ข้อ 288]\nดูเล่ม 10 ข้อ 288 ด้วย"
-    out, dropped = core._drop_unverified(answer, result)
+    out, dropped = core._drop_unread(answer, {"10:274"})
     assert out == "สรุป [เล่ม 10 ข้อ 274]\n- จิต [เล่ม 10 ข้อ 274]"
     assert dropped == 3
-
-
-def test_revision_failure_keeps_the_draft(monkeypatch):
-    class Boom:
-        def invoke(self, msgs):
-            raise TimeoutError("provider down")
-    monkeypatch.setattr(core, "get_llm", lambda **kw: Boom())
-    assert core._revise("q", "ร่าง", [0], [], [], [], []) == "ร่าง"
 
 
 def test_follow_up_skips_prefetch(monkeypatch):
     monkeypatch.setattr(core, "get_agent", lambda: AnswerAgent())
     monkeypatch.setattr("tipitaka_qa.graph.queries.get_passages", _lookup)
     monkeypatch.setattr(core, "prefetch", lambda q, p: (_ for _ in ()).throw(AssertionError("prefetched")))
-    monkeypatch.setattr(core, "_fetch_unread", lambda res: [])
     seen = []
     monkeypatch.setattr(core, "plan", lambda q, prev=None: seen.append(prev) or ("dhamma", ["x"]))
     events = list(core.stream_ask("แล้วข้อ ๒ ล่ะ", history=[{"role": "user", "content": "ถาม"}]))
@@ -151,14 +154,6 @@ class FakeLLM:
 
     def invoke(self, msgs):
         return type("R", (), {"text": self.text_out})()
-
-
-def test_revision_rewrites_only_the_weak_lines(monkeypatch):
-    answer = "สรุป [เล่ม 10 ข้อ 274]\n- เวทนา [เล่ม 10 ข้อ 288]\n- เดา [เล่ม 10 ข้อ 289]\n- จิต [เล่ม 10 ข้อ 274]"
-    monkeypatch.setattr(core, "get_llm", lambda **kw: FakeLLM("<<1>> - เวทนาสุขทุกข์ [เล่ม 10 ข้อ 288]\n<<2>>\n<<0>> แอบแก้"))
-    out = core._revise("q", answer, [1, 2], [], [], [], [])
-    # line 1 rewritten, line 2 deleted, line 0 untouched although the model tried to change it
-    assert out == "สรุป [เล่ม 10 ข้อ 274]\n- เวทนาสุขทุกข์ [เล่ม 10 ข้อ 288]\n- จิต [เล่ม 10 ข้อ 274]"
 
 
 def test_plan_parses_kind_and_lines_and_survives_failure(monkeypatch):

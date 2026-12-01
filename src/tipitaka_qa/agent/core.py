@@ -3,7 +3,7 @@
 stream_ask() yields events for a UI/CLI:
   {"type": "tool_call",   "name": str, "args": dict}
   {"type": "tool_result", "name": str, "content": str}
-  {"type": "token",       "text": str}      # draft answer text (reset after each tool call)
+  {"type": "token",       "text": str}      # answer text, one checked line at a time (reset after each tool call)
   {"type": "final",       "result": VerifiedAnswer, "steps": int}
 """
 from __future__ import annotations
@@ -27,7 +27,14 @@ from langgraph.errors import GraphRecursionError
 
 from tipitaka_qa.agent.tools import TOOLS, scope_text
 from tipitaka_qa.llm import get_llm, invoke_within
-from tipitaka_qa.verify.citations import VerifiedAnswer, parse_citations, refs_in_tool_outputs, verify
+from tipitaka_qa.verify.citations import (
+    _QUOTE,
+    VerifiedAnswer,
+    check_quotes,
+    parse_citations,
+    refs_in_tool_outputs,
+    verify,
+)
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +69,7 @@ SYSTEM_PROMPT = """คุณคือผู้ช่วยค้นคว้า�
 - คัมภีร์ที่นับข้อใหม่ภายในเล่ม (ดูขอบเขตข้อมูลด้านบน) ต้องใส่ชื่อคัมภีร์ในอ้างอิง เช่น [เล่ม 33 พุทธวงศ์ ข้อ 5]
   ให้คัดลอกรูปแบบอ้างอิงตามที่เครื่องมือแสดงเสมอ
 - อ้างอิงรายข้อได้เฉพาะข้อที่เปิดอ่านด้วย get_passage แล้วเท่านั้น ห้ามเดาเลขข้อ
+  (บรรทัดที่อ้างข้อซึ่งยังไม่ได้เปิดอ่าน ระบบจะตัดทิ้งทั้งบรรทัดก่อนถึงผู้อ่าน)
 - ยกคำพูดตรงจากตัวบทให้ใช้เครื่องหมาย “...” (อัญประกาศโค้ง) เท่านั้น และต้องคัดลอกตรงตัวอักษร
   คำศัพท์หรือคำค้นทั่วไปไม่ต้องใส่ “...”
 - สรุปพระสูตรที่ได้จาก search_suttas / get_sutta เขียนโดย AI ใช้หาตำแหน่งเท่านั้น ห้ามใช้เป็นหลักฐาน
@@ -87,7 +95,7 @@ SYSTEM_PROMPT = """คุณคือผู้ช่วยค้นคว้า�
 
 RECURSION_LIMIT = 24   # graph steps (~11 tool rounds), then answer from what was read; caps cost/time of broad questions
 PREFETCH_K = 5         # search hits prefetched before the first model call
-PREFETCH_READ = 8      # read in full, spread over the planned queries (round-robin by rank)
+PREFETCH_READ = 12     # read in full, spread over the planned queries (round-robin by rank); only these are shown
 PLAN_MAX = 5           # sub-queries from the planning call
 PLAN_PROMPT = ("บรรทัดแรก ระบุประเภทของคำถามด้านล่างเป็นคำเดียว: "
                "ABOUT = ทักทาย หรือถามเกี่ยวกับตัวระบบหรือเว็บนี้ (ทำอะไรได้ ใช้เว็บนี้อย่างไร มีข้อมูลอะไร คุณคือใคร) "
@@ -123,16 +131,7 @@ OUT_OF_BUDGET = ("(ระบบหยุดการค้นเพราะค�
                  "อ้างอิงรายข้อได้เฉพาะข้อที่ปรากฏในผล get_passage ด้านล่าง")
 
 
-GROUND_MAX_CHARS = 15_000  # total text sent to the revision call (54k chars took ~10 min)
-REVISE_TIMEOUT = 90        # seconds; on timeout the draft is kept and unread citations dropped
 RANGE_KEEP = 2             # a range citation becomes at most this many paragraphs read inside it
-REVISE = ("ด้านล่างคือบางบรรทัดจากคำตอบที่อ้างข้อซึ่งยังไม่ได้อ่านตัวบท พร้อมตัวบทจริงของข้อเหล่านั้น "
-          "แก้แต่ละบรรทัดให้ตรงกับตัวบทจริง: ถ้าตัวบทสนับสนุน ให้คงไว้ (ปรับถ้อยคำให้ตรง) "
-          "ถ้าไม่ตรง ให้แก้ให้ตรงกับที่ตัวบทกล่าวจริง ถ้าไม่เกี่ยวเลยให้ส่งบรรทัดนั้นเป็นค่าว่าง "
-          "ห้ามเพิ่มอ้างอิงที่ไม่อยู่ในบรรทัดเดิมหรือในตัวบทด้านล่าง ห้ามใช้ความรู้ทั่วไป "
-          "อ้างอิงใช้รูป [เล่ม N ข้อ M] คงรูปแบบ markdown ของบรรทัด (เช่น - หรือ **) "
-          "ตอบเฉพาะบรรทัดที่แก้ ในรูป <<เลขบรรทัด>> ข้อความ")
-_LINE_TAG = re.compile(r"^<<(\d+)>>\s?(.*)$")
 
 
 @lru_cache(maxsize=1)
@@ -159,84 +158,26 @@ def _synthesize(question: str, history: list[dict] | None, produced: list[BaseMe
         return "ขออภัย ระบบเรียบเรียงคำตอบไม่สำเร็จ กรุณาถามใหม่อีกครั้ง"
 
 
-def _fetch_unread(result: VerifiedAnswer) -> list[tuple[str, str]]:
-    """Full text (as get_passage outputs) of every cited paragraph the agent did not read."""
-    from tipitaka_qa.agent.tools import get_passage
-
-    refs: list[str] = []
-    for c in result.cards:
-        if c.status in ("seen", "unread", "outline"):
-            for cite in parse_citations(f"[{c.citation}]"):
-                refs.extend(r for u in cite.units for r in u.refs)
-    out, total = [], 0
-    for r in dict.fromkeys(refs):
-        text = str(get_passage.invoke({"ref": r}))
-        if total + len(text) > GROUND_MAX_CHARS:
-            break
-        out.append(("get_passage", text))
-        total += len(text)
-    return out
+def _clean(text: str, read: set[str], texts: list[str]) -> tuple[str, int]:
+    """Only what the agent read reaches the reader: ranges narrowed to the paragraphs read, citations of
+    unread paragraphs dropped (with a line left resting on none), a quote not found in the text read
+    unquoted. Line by line, so a streamed line and the final answer come out the same."""
+    out, dropped = [], 0
+    for line in text.split("\n"):
+        kept, n = _drop_unread(_narrow_ranges(line, read), read)
+        dropped += n
+        if line.strip() and not kept.strip():
+            continue
+        bad = {q.quote for q in check_quotes(kept, texts) if not q.ok}
+        out.append(_QUOTE.sub(lambda m: m.group(1) if m.group(1).strip() in bad else m.group(0), kept))
+    return "\n".join(out), dropped
 
 
-def _quote_sources(result: VerifiedAnswer) -> list[str]:
-    """Texts of the cited paragraphs, so a misquote can be copied exactly (only when one failed)."""
-    if all(q.ok for q in result.quotes):
-        return []
-    out, total = [], 0
-    for c in result.cards:
-        if c.text and total + len(c.text) <= GROUND_MAX_CHARS:
-            out.append(f"[{c.citation}]\n{c.text}")
-            total += len(c.text)
-    return out
-
-
-def _weak_lines(answer: str, result: VerifiedAnswer) -> list[int]:
-    """Indexes of answer lines that cite an unverified paragraph or hold a failed quote."""
-    weak = {c.ref for c in result.cards if c.status != "verified"}
-    bad_quotes = [q.quote for q in result.quotes if not q.ok]
-    return [i for i, line in enumerate(answer.split("\n"))
-            if any(u.key in weak for c in parse_citations(line, loose=True) for u in c.units)
-            or any(q in line for q in bad_quotes)]
-
-
-def _revise(question: str, answer: str, idx: list[int], fetched: list[tuple[str, str]],
-            invalid: list[str], bad_quotes: list[str], quote_texts: list[str]) -> str:
-    """Rewrite only the lines in idx against the real text; every other line stays as written
-    (the model never sees the rest, so it cannot drop it)."""
-    if not idx:
-        return answer
-    lines = answer.split("\n")
-    block = "\n".join(f"<<{i}>> {lines[i]}" for i in idx)
-    texts = "\n\n".join([t for _, t in fetched] + quote_texts)
-    notes = f"\nข้อที่ไม่มีอยู่จริง (ลบอ้างอิงนี้): {', '.join(invalid)}" if invalid else ""
-    if bad_quotes:
-        notes += ("\nคำพูดใน “…” ต่อไปนี้ไม่ตรงกับตัวบท ให้คัดลอกให้ตรงตัวอักษรจากตัวบท "
-                  "หรือเขียนเป็นคำอธิบายโดยไม่ใช้เครื่องหมายคำพูด: " + " | ".join(bad_quotes))
-    msg = f"คำถาม: {question}\n\n{REVISE}{notes}\n\n[บรรทัดที่ต้องตรวจ]\n{block}\n\n[ตัวบทจริง]\n{texts}"
-    try:
-        llm = get_llm(temperature=0.1, timeout=REVISE_TIMEOUT, max_retries=1)
-        out = str(invoke_within(llm, [HumanMessage(msg)], REVISE_TIMEOUT).text)
-    except Exception:
-        log.exception("revision failed; keeping the draft, unread citations get dropped")
-        return answer
-    wanted, new = set(idx), {}
-    for raw in out.splitlines():
-        m = _LINE_TAG.match(raw.strip())
-        if m and int(m.group(1)) in wanted:
-            new[int(m.group(1))] = m.group(2).strip()
-    for i, text in new.items():
-        lines[i] = text
-    return "\n".join(line for i, line in enumerate(lines) if not (i in new and not new[i]))
-
-
-def _drop_unverified(answer: str, result: VerifiedAnswer) -> tuple[str, int]:
+def _drop_unread(answer: str, read: set[str]) -> tuple[str, int]:
     """Remove citations (and the claims resting only on them) not backed by text the agent read."""
-    bad = {c.ref for c in result.cards if c.status != "verified"}
-    if not bad:
-        return answer, 0
     dropped = 0
     for c in reversed(parse_citations(answer, loose=True)):
-        keep = [u for u in c.units if u.key not in bad]
+        keep = [u for u in c.units if set(u.refs) <= read]
         if len(keep) == len(c.units):
             continue
         dropped += len(c.units) - len(keep)
@@ -248,13 +189,12 @@ def _drop_unverified(answer: str, result: VerifiedAnswer) -> tuple[str, int]:
         line_end = len(answer) if line_end == -1 else line_end
         if not bracketed or not parse_citations(answer[line_start:line_end], loose=True):
             answer = answer[:line_start] + answer[line_end + 1:]
-    return answer.strip(), dropped
+    return answer.strip("\n"), dropped   # not strip(): a nested list line keeps its indent
 
 
 def _narrow_ranges(answer: str, read: set[str]) -> str:
     """Replace a range citation ("ข้อ 273–300") by the paragraphs inside it the agent read in
-    full, so grounding does not have to fetch a whole section. No read paragraph: left as is
-    (grounding fetches or drops it)."""
+    full. No read paragraph: left as is (then dropped as unread)."""
     for c in reversed(parse_citations(answer)):
         if all(u.start == u.end for u in c.units):
             continue
@@ -332,8 +272,9 @@ def plan(question: str, previous: str | None = None) -> tuple[str, list[str]]:
 
 def prefetch(question: str, planned: list[str]) -> list[BaseMessage]:
     """Search the question and its planned sub-queries, then read the best passages of every
-    angle before the first model call. Returned as an ordinary tool round (an AIMessage with
-    tool calls + ToolMessages), so the agent and the verifier treat it like any other retrieval."""
+    angle before the first model call. The search results list only the passages read, so the
+    agent is never shown a citation it has not read. Returned as an ordinary tool round (an
+    AIMessage with tool calls + ToolMessages), so the agent and the verifier treat it like any other retrieval."""
     from tipitaka_qa.agent.tools import format_hits, get_passage
     from tipitaka_qa.graph.queries import hybrid_search
 
@@ -354,7 +295,8 @@ def prefetch(question: str, planned: list[str]) -> list[BaseMessage]:
     for i, (q, hits) in enumerate(zip(queries, hit_lists)):
         cid = f"prefetch_search_{i}"
         calls.append({"name": "search", "args": {"query": q, "k": PREFETCH_K}, "id": cid})
-        results.append(ToolMessage(format_hits(hits), tool_call_id=cid, name="search"))
+        # every list keeps its best hit: rank 0 of each query is read first (queries < PREFETCH_READ)
+        results.append(ToolMessage(format_hits([h for h in hits if h.ref in refs]), tool_call_id=cid, name="search"))
     for i, (r, text) in enumerate(zip(refs, texts)):
         cid = f"prefetch_read_{i}"
         calls.append({"name": "get_passage", "args": {"ref": r}, "id": cid})
@@ -365,6 +307,23 @@ def prefetch(question: str, planned: list[str]) -> list[BaseMessage]:
 def stream_ask(question: str, history: list[dict] | None = None, use_prefetch: bool = True) -> Iterator[dict]:
     produced: list[BaseMessage] = []
     steps = 0
+    # the answer streams a whole line at a time, each line cleaned against what has been read so far
+    tool_outputs: list[tuple[str, str]] = []
+    read: set[str] = set()
+    texts: list[str] = []
+
+    def took(m: ToolMessage) -> None:
+        tool_outputs.append((m.name or "", str(m.content)))
+        read.update(refs_in_tool_outputs(tool_outputs[-1:])[1])
+        if m.name == "get_passage":
+            texts.append(str(m.content))
+
+    def lines(text: str) -> Iterator[dict]:
+        for line in text.split("\n"):
+            shown = _clean(line, read, texts)[0]
+            if shown or not line.strip():
+                yield {"type": "token", "text": shown + "\n"}
+
     # a follow-up ("แล้วข้อ ๒ ล่ะ") searched literally finds nothing useful: no prefetch, the agent searches
     pre: list[BaseMessage] = []
     if use_prefetch:
@@ -385,26 +344,34 @@ def stream_ask(question: str, history: list[dict] | None = None, use_prefetch: b
             steps += 1
             for tc in m.tool_calls:
                 yield {"type": "tool_call", "name": tc["name"], "args": tc["args"]}
+        elif isinstance(m, ToolMessage):
+            took(m)
     inputs = {"messages": [*_history_messages(history), HumanMessage(question), *pre]}
+    pending = ""   # the line being written, held until it is complete
     try:
         for mode, data in get_agent().stream(inputs, stream_mode=["updates", "messages"],
                                              config={"recursion_limit": RECURSION_LIMIT}):
             if mode == "messages":
                 chunk, _meta = data
                 if isinstance(chunk, AIMessageChunk) and not chunk.tool_call_chunks:
-                    text = str(chunk.text)
-                    if text:
-                        yield {"type": "token", "text": text}
+                    pending += str(chunk.text)
+                    if "\n" in pending:
+                        done, pending = pending.rsplit("\n", 1)
+                        yield from lines(done)
                 continue
             for update in (data or {}).values():
                 for m in (update or {}).get("messages", []):
                     produced.append(m)
                     if isinstance(m, AIMessage) and m.tool_calls:
+                        pending = ""
                         steps += 1
                         for tc in m.tool_calls:
                             yield {"type": "tool_call", "name": tc["name"], "args": tc["args"]}
                     elif isinstance(m, ToolMessage):
+                        took(m)
                         yield {"type": "tool_result", "name": m.name, "content": str(m.content)}
+        if pending:
+            yield from lines(pending)
         final = next((m for m in reversed(produced)
                       if isinstance(m, AIMessage) and not m.tool_calls), None)
         answer = str(final.text).strip() if final else ""
@@ -412,29 +379,15 @@ def stream_ask(question: str, history: list[dict] | None = None, use_prefetch: b
             # the provider occasionally returns an empty final message: answer from what was read
             yield {"type": "notice", "text": "กำลังเรียบเรียงคำตอบจากตัวบทที่อ่านมา"}
             answer = _synthesize(question, history, produced)
-            yield {"type": "token", "text": answer}
+            yield from lines(answer)
     except GraphRecursionError:
         yield {"type": "notice", "text": "ค้นครบงบแล้ว กำลังเรียบเรียงคำตอบจากตัวบทที่อ่านมา"}
         answer = _synthesize(question, history, produced)
-        yield {"type": "token", "text": answer}
-    tool_outputs = [(m.name or "", str(m.content)) for m in produced if isinstance(m, ToolMessage)]
-    answer = _narrow_ranges(answer, refs_in_tool_outputs(tool_outputs)[1])
-    result = verify(answer, tool_outputs)
-    # Grounding: every citation must rest on text the agent actually read. Fetch the ones it
-    # did not read, let the model correct the answer against them, then drop what still fails.
-    bad_quotes = [q.quote for q in result.quotes if not q.ok]
-    if bad_quotes or any(c.status != "verified" for c in result.cards):
-        fetched = _fetch_unread(result)
-        invalid = [c.citation for c in result.cards if c.status == "invalid"]
-        yield {"type": "notice", "text": "กำลังตรวจคำตอบกับตัวบทจริง"}
-        answer = _revise(question, answer, _weak_lines(answer, result), fetched, invalid, bad_quotes,
-                         _quote_sources(result))
-        tool_outputs += fetched
-        answer, dropped = _drop_unverified(answer, verify(answer, tool_outputs))
-        yield {"type": "token", "text": answer}
-        result = verify(answer, tool_outputs)
-        if dropped:
-            result.warnings.append(f"ตัดข้อความที่ยืนยันกับตัวบทไม่ได้ออก ({dropped} อ้างอิง)")
+        yield from lines(answer)
+    answer, dropped = _clean(answer, read, texts)
+    result = verify(answer.strip(), tool_outputs)
+    if dropped:
+        result.warnings.append(f"ตัดข้อความที่ยืนยันกับตัวบทไม่ได้ออก ({dropped} อ้างอิง)")
     yield {"type": "final", "result": result, "steps": steps}
 
 
