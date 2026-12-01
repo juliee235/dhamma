@@ -73,7 +73,8 @@
   const petals = [...view.querySelectorAll(".petal")];
 
   // ---------- the page around the lotus: dawn (night in dark mode) over a still pond, edge to edge ----------
-  // drawn once; colours come from CSS variables so the theme switch repaints it. Gradients #t-pad, #pg-* are the lotus's.
+  // drawn once and kept still (see style.css: motion here repaints the whole window every frame); colours come from
+  // CSS variables so the theme switch repaints it. Gradients #t-pad, #pg-* are the lotus's.
   const bud = (x, y, s, lean) => `<g transform="translate(${x} ${y}) rotate(${lean}) scale(${s})">` +
     `<path class="bd-stem" d="M0 0c-2 18 2 34 0 52"/>` +
     [[-16, "back"], [16, "back"], [-6, "front"], [6, "front"], [0, "front"]].map(([a, c]) =>
@@ -82,8 +83,6 @@
     [1100, 590, 240], [90, 650, 180], [600, 676, 260], [1010, 700, 170], [360, 760, 200], [1250, 790, 150]];
   const STARS = [[90, 70, 1.4], [240, 160, 1], [410, 60, 1.2], [560, 190, .9], [700, 90, 1.5], [880, 150, 1], [1010, 60, 1.2],
     [1180, 180, .9], [1330, 90, 1.4], [150, 300, .8], [1270, 320, .9], [330, 360, .7], [1120, 380, .8]];
-  const DRIFT = [[180, 430, 2, 16, 0], [330, 380, 1.6, 19, 6], [470, 460, 2.2, 15, 3], [980, 440, 1.8, 17, 9], [1110, 400, 2, 21, 2],
-    [1270, 470, 1.6, 18, 12], [620, 490, 1.4, 20, 7], [820, 500, 1.8, 16, 14], [60, 500, 1.5, 22, 4], [1390, 430, 1.7, 19, 10]];
   // a corner of the pond: lily pads and two buds; the right corner is the same drawing mirrored
   const corner = `<svg class="bd-corner" viewBox="0 0 440 300" preserveAspectRatio="xMinYMax meet">
       ${pad(150, 235, 120, 20)}${pad(335, 285, 80, 150)}${pad(58, 130, 60, 80)}${pad(258, 110, 34, 200)}
@@ -96,14 +95,13 @@
         <linearGradient id="bd-water" x1="0" y1="0" x2="0" y2="1"><stop class="bd-w0" offset="0"/><stop class="bd-w1" offset="1"/></linearGradient>
       </defs>
       <rect width="1440" height="500" fill="url(#bd-sky)"/>
-      <g class="bd-stars">${STARS.map(([x, y, r], i) => `<circle cx="${x}" cy="${y}" r="${r}" style="animation-delay:${-i * .7}s"/>`).join("")}</g>
+      <g class="bd-stars">${STARS.map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}"/>`).join("")}</g>
       <circle cx="720" cy="470" r="460" fill="url(#bd-glow)"/>
       <path class="bd-hill far" d="M0 440C160 400 300 420 450 436S700 400 860 416 1150 380 1440 432V500H0Z"/>
       <path class="bd-hill near" d="M0 480C120 456 260 464 380 476S560 480 640 486 1000 476 1120 468 1340 460 1440 478V500H0Z"/>
       <rect y="494" width="1440" height="406" fill="url(#bd-water)"/>
       <ellipse class="bd-sheen" cx="720" cy="512" rx="320" ry="14"/>
-      <g class="bd-shimmer">${SHIMMER.map(([x, y, w], i) => `<path d="M${x} ${y}h${w}" style="animation-delay:${-i * 1.3}s"/>`).join("")}</g>
-      <g class="bd-drift">${DRIFT.map(([x, y, r, d, dl]) => `<circle cx="${x}" cy="${y}" r="${r}" style="animation-duration:${d}s;animation-delay:${-dl}s"/>`).join("")}</g>
+      <g class="bd-shimmer">${SHIMMER.map(([x, y, w]) => `<path d="M${x} ${y}h${w}"/>`).join("")}</g>
     </svg>
     ${corner}${corner.replace('class="bd-corner"', 'class="bd-corner right"')}`;
   const ring = $(".ring", view);

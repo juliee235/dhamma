@@ -472,13 +472,15 @@ button.cite { text-decoration: underline; text-underline-offset: 3px; }
 .lotus .w0 { stop-color: var(--water0); } .lotus .w1 { stop-color: var(--water1); }
 .lotus .sky { fill: url(#t-sky); }
 .lotus .ring-track { fill: none; stroke: var(--border); stroke-width: 1; opacity: .7; }
-.lotus .ring { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; transition: stroke-dashoffset .6s linear; }
+.lotus .ring { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; }   /* no transition: a tick moves it a pixel at most, and a glide restarted every 0.5 s never ends */
 .lotus .water { fill: url(#t-water); }
 .lotus .shimmer { fill: none; stroke: var(--shimmer); stroke-width: 1.4; stroke-linecap: round; }
 .lotus .pad path:first-child { fill: url(#t-pad); }
 .lotus .vein { fill: none; stroke: #5d7c52; stroke-width: .8; opacity: .55; }
 .lotus .stem { fill: none; stroke: #6f8f62; stroke-width: 4; stroke-linecap: round; }
-.lotus .petal { transition: transform 1.6s var(--ease); stroke: rgb(150 50 70 / 24%); stroke-width: .8; stroke-linecap: round; }
+.lotus .petal { stroke: rgb(150 50 70 / 24%); stroke-width: .8; stroke-linecap: round; }
+/* petals glide only on the big moves (closing at stop, opening at the end); while running they step unseen each tick */
+@media (prefers-reduced-motion: no-preference) { .timer:not(.running) .lotus .petal { transition: transform 1.6s var(--ease); } }
 .lotus .petal.back { fill: url(#pg-back); }
 .lotus .petal.mid, .lotus .petal.front { fill: url(#pg-front); }
 .lotus .pod circle { fill: #e0b04f; } .lotus .pod .seed { fill: #9d7426; }
@@ -487,9 +489,10 @@ button.cite { text-decoration: underline; text-underline-offset: 3px; }
 .lotus .motes circle { fill: var(--mote); transform-box: fill-box; animation: t-mote 12s ease-in-out infinite; }
 .lotus .flower { transform-box: fill-box; transform-origin: 50% 100%; }
 .timer.running .lotus .flower { animation: t-breathe 10s ease-in-out infinite; }   /* breathe in 5s, out 5s */
-@keyframes t-ripple { 0% { transform: scale(.6); opacity: 0; } 15% { opacity: .9; } 100% { transform: scale(3.6); opacity: 0; } }
-@keyframes t-mote { 0% { transform: translate(0, 0); opacity: 0; } 20% { opacity: .85; } 60% { transform: translate(6px, -70px); opacity: .6; } 100% { transform: translate(-4px, -130px); opacity: 0; } }
-@keyframes t-breathe { 50% { transform: scale(1.035); } }
+/* stepped at ~10 changes a second: the lotus SVG repaints only when a value changes, not 60 times a second (fan noise) */
+@keyframes t-ripple { 0% { transform: scale(.6); opacity: 0; animation-timing-function: steps(14); } 15% { opacity: .9; animation-timing-function: steps(77); } 100% { transform: scale(3.6); opacity: 0; } }
+@keyframes t-mote { 0% { transform: translate(0, 0); opacity: 0; animation-timing-function: steps(24); } 20% { opacity: .85; animation-timing-function: steps(48); } 60% { transform: translate(6px, -70px); opacity: .6; animation-timing-function: steps(48); } 100% { transform: translate(-4px, -130px); opacity: 0; } }
+@keyframes t-breathe { 0%, 100% { animation-timing-function: steps(50); } 50% { transform: scale(1.035); animation-timing-function: steps(50); } }
 .timer-read { margin-top: -4px; }
 .t-phase, .t-next { margin: 0; color: var(--muted); }
 .t-phase { font-size: .9em; font-weight: 500; letter-spacing: .04em; }
@@ -590,7 +593,7 @@ html:has(dialog[open]) { overflow: hidden; }   /* the page behind an open sheet 
 @media (max-width: 400px) { .t-edit .unit { display: none; } }   /* the total below still says นาที */
 @media (max-width: 340px) { .t-edit .kind { font-size: .85em; padding: 0 8px; gap: 6px; } }
 @media (prefers-reduced-motion: reduce) {
-  .lotus .petal, .lotus .ring, .seg-bar i, .preset { transition: none; }
+  .seg-bar i, .preset { transition: none; }
   .lotus .ripples ellipse, .lotus .motes circle, .timer.running .lotus .flower { animation: none; }
   .lotus .motes { display: none; }
   .t-setup[open] { animation: none; }
@@ -714,18 +717,18 @@ html:has(dialog[open]) { overflow: hidden; }   /* the page behind an open sheet 
 .timer, .t-backdrop {
   --bd-s0: #f7f4ee; --bd-s1: #f8ebdc; --bd-s2: #f5dcc6; --bd-g0: rgb(253 226 196 / 85%); --bd-g1: rgb(253 226 196 / 0%);
   --bd-hill-far: #ecdfcd; --bd-hill-near: #e5d4bf; --bd-w0: #eadccb; --bd-w1: #f3ece2; --bd-line: #d9c9b3;
-  --bd-star: 0; --bd-drift: #d9a54e;
+  --bd-star: 0;
   --sky2: rgb(247 244 238 / 0%); }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .timer, :root:not([data-theme="light"]) .t-backdrop {
     --bd-s0: #0d0e13; --bd-s1: #17161c; --bd-s2: #2a231f; --bd-g0: rgb(92 72 52 / 55%); --bd-g1: rgb(92 72 52 / 0%);
     --bd-hill-far: #1b1a1e; --bd-hill-near: #201d1d; --bd-w0: #1c1916; --bd-w1: #13110f; --bd-line: #3a322a;
-    --bd-star: .85; --bd-drift: #f2cf7c; --sky2: rgb(21 19 15 / 0%); }
+    --bd-star: .85; --sky2: rgb(21 19 15 / 0%); }
 }
 :root[data-theme="dark"] .timer, :root[data-theme="dark"] .t-backdrop {
   --bd-s0: #0d0e13; --bd-s1: #17161c; --bd-s2: #2a231f; --bd-g0: rgb(92 72 52 / 55%); --bd-g1: rgb(92 72 52 / 0%);
   --bd-hill-far: #1b1a1e; --bd-hill-near: #201d1d; --bd-w0: #1c1916; --bd-w1: #13110f; --bd-line: #3a322a;
-  --bd-star: .85; --bd-drift: #f2cf7c; --sky2: rgb(21 19 15 / 0%); }
+  --bd-star: .85; --sky2: rgb(21 19 15 / 0%); }
 .t-backdrop { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; display: none; }
 .t-backdrop .bd-scene { display: block; width: 100%; height: 100%; }
 .timer-inner { position: relative; z-index: 1; }
@@ -734,16 +737,13 @@ html:has(dialog[open]) { overflow: hidden; }   /* the page behind an open sheet 
 .t-backdrop .bd-w0 { stop-color: var(--bd-w0); } .t-backdrop .bd-w1 { stop-color: var(--bd-w1); }
 .bd-hill.far { fill: var(--bd-hill-far); } .bd-hill.near { fill: var(--bd-hill-near); }
 .bd-sheen { fill: var(--bd-g0); opacity: .5; }
-.bd-shimmer path { fill: none; stroke: var(--bd-line); stroke-width: 2; stroke-linecap: round; animation: bd-shimmer 14s ease-in-out infinite; }
+/* the scene is still: anything moving in a full-window SVG repaints the whole window, and every frosted panel over it,
+   every frame (it ran a laptop's fan). The lotus carries the motion. */
+.bd-shimmer path { fill: none; stroke: var(--bd-line); stroke-width: 2; stroke-linecap: round; opacity: .8; }
 .bd-stem { fill: none; stroke: #6f8f62; stroke-width: 4; stroke-linecap: round; }
 .bd-petal { stroke: rgb(150 50 70 / 22%); stroke-width: .8; }
 .bd-petal.back { fill: url(#pg-back); } .bd-petal.front { fill: url(#pg-front); }
-.bd-stars circle { fill: #f4ead8; opacity: var(--bd-star); animation: bd-twinkle 5s ease-in-out infinite; }
-.bd-drift circle { fill: var(--bd-drift); opacity: 0; transform-box: fill-box; animation: bd-drift 18s ease-in-out infinite; }
-@keyframes bd-shimmer { 50% { transform: translateX(14px); opacity: .55; } }
-@keyframes bd-twinkle { 50% { opacity: calc(var(--bd-star) * .35); } }
-@keyframes bd-drift { 0% { transform: translate(0, 0); opacity: 0; } 20% { opacity: .7; } 70% { opacity: .5; } 100% { transform: translate(24px, -260px); opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .bd-shimmer path, .bd-stars circle, .bd-drift circle { animation: none; } .bd-drift { display: none; } }
+.bd-stars circle { fill: #f4ead8; opacity: var(--bd-star); }
 .bd-corner { position: absolute; bottom: -2%; left: 0; width: clamp(150px, 30vw, 440px); height: auto; overflow: visible; }   /* pads run off the window, never cut by their own box */
 .bd-corner.right { left: auto; right: 0; transform: scaleX(-1); }
 .bd-corner .pad path:first-child { fill: url(#t-pad); opacity: .9; }
