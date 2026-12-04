@@ -208,6 +208,20 @@ def test_pages_render_whole():
     assert client.get("/drama/nope").status_code == 404
 
 
+def test_episode_page_extras():
+    """An episode page carries captions, the narration as text (in the page and the VideoObject), and ask-next links
+    that only fill in the chat (rel=nofollow, URL-encoded)."""
+    import re
+    html = client.get("/drama/patacara-2").text
+    assert '<track kind="subtitles" srclang="th"' in html and 'src="/videos/patacara-2.vtt"' in html
+    assert "<h2>บทพากย์</h2>" in html and "ใจก็หลุดพ้น" in html
+    asks = re.findall(r'<a rel="nofollow" href="/\?q=([^"]+)">', html)
+    assert asks and all("%" in q and " " not in q for q in asks)
+    data = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', html, re.S).group(1))
+    video = next(x for x in data["@graph"] if x["@type"] == "VideoObject")
+    assert "ใจก็หลุดพ้น" in video["transcript"]
+
+
 def test_cache_and_security_headers():
     """Versioned assets cache for a year; the page and unversioned files revalidate; every response is nosniff."""
     v = client.get("/static/app.js?v=1")

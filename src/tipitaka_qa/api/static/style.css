@@ -635,6 +635,9 @@ html:has(dialog[open]) { overflow: hidden; }   /* the page behind an open sheet 
 .ep-video { display: block; height: min(70vh, 640px); width: auto; max-width: 100%; aspect-ratio: 9 / 16; margin: 8px auto 20px; border-radius: 14px; background: #0f0d0b; }
 .ep-list a[aria-current="page"] { color: var(--text); font-weight: 600; text-decoration: none; }
 .doc .next { font-weight: 500; }
+.ask-list { padding-left: 1.2em; }
+.ask-list a { font-weight: 500; }
+.transcript p { margin: 0 0 .5em; line-height: 1.7; }
 .disclaimer a, .t-guide a, .drama-about a { color: inherit; }
 @media (max-width: 600px) {
   .doc-nav a { padding: 8px; font-size: .85em; }

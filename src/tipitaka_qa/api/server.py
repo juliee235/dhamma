@@ -10,6 +10,7 @@ Usage: uv run python -m tipitaka_qa.api.server   -> http://127.0.0.1:8000
 """
 from __future__ import annotations
 
+from urllib.parse import quote
 import json
 from html import escape
 import logging
@@ -224,9 +225,9 @@ PAGES = {
     "/chant": ("สวดมนต์ก่อนนั่งสมาธิ รับศีล ๕ และแผ่เมตตา · บทสวดพร้อมคำแปล · พระไตรปิฎก AI",
                "บทสวดก่อนภาวนา คำกราบพระ นะโม ไตรสรณคมน์ ศีล ๕ อิติปิ โส "
                "และบทแผ่เมตตาให้ตนเองและสรรพสัตว์ อุทิศส่วนบุญ (อิทัง เม มาตาปิตูนัง) หลังภาวนา พร้อมคำแปลและเล่มข้อในพระไตรปิฎกที่เป็นที่มา"),
-    "/drama": ("ละครสั้นจากพระไตรปิฎก · องคุลิมาล พระเทวทัต",
-               "ละครสั้นแนวตั้งเล่าเรื่องจากพระไตรปิฎกตามตัวบท เช่น องคุลิมาล และพระเทวทัต "
-               "แต่ละตอนบอกเล่มและข้อที่มา กดอ่านตัวบทต้นฉบับได้"),
+    "/drama": ("ละครสั้นจากพระไตรปิฎก · องคุลิมาล ปฏาจารา กาลามสูตร",
+               "ละครสั้นแนวตั้งเล่าเรื่องจากพระไตรปิฎกตามตัวบท เช่น องคุลิมาล ปฏาจารา กิสาโคตมี กาลามสูตร "
+               "แต่ละตอนบอกเล่มและข้อที่มา มีบทพากย์ให้อ่าน กดอ่านตัวบทต้นฉบับได้"),
 }
 VIEW_OF = {"/": "chat", "/timer": "timer", "/chant": "chant", "/drama": "drama"}
 DRAMAS = json.loads((STATIC / "dramas.json").read_text(encoding="utf-8"))
@@ -325,12 +326,21 @@ def episode_page(slug: str) -> HTMLResponse:
     nxt = s["episodes"][i + 1] if i + 1 < len(s["episodes"]) else None
     next_html = f'<p><a class="next" href="{ep_url(nxt)}">ตอนต่อไป: {escape(nxt["title"])}</a></p>' if nxt else ""
     others_html = f'<h2>เรื่องอื่น</h2><ul class="ep-list">{others}</ul>' if others else ""
+    # captions on the player, the narration as text (for readers with the sound off and for search), and questions that
+    # open the chat with the question typed in (rel=nofollow: the chat only sends when a person presses send)
+    track = f'<track kind="subtitles" srclang="th" label="ไทย" src="{escape(e["vtt"])}">' if e.get("vtt") else ""   # off by default: the films carry their subtitles in the picture
+    lines = e.get("transcript", [])
+    transcript_html = ('<h2>บทพากย์</h2><div class="transcript">' + "".join(f"<p>{escape(t)}</p>" for t in lines) + "</div>") if lines else ""
+    asks = "".join(f'<li><a rel="nofollow" href="/?q={quote(q)}">{escape(q)}</a></li>' for q in s.get("ask", []))
+    ask_html = f'<h2>ถามต่อจากเรื่องนี้</h2><ul class="ask-list">{asks}</ul>' if asks else ""
     body = f"""    <nav class="crumbs" aria-label="ตำแหน่ง"><a href="/drama">ละครสั้น</a> › {escape(s["title"])}</nav>
     <h1>{escape(title)}</h1>
-    <video class="ep-video" src="{escape(e["video"])}" poster="{escape(e["poster"])}" controls playsinline preload="none"></video>
+    <video class="ep-video" src="{escape(e["video"])}" poster="{escape(e["poster"])}" controls playsinline preload="none">{track}</video>
     <p>{escape(e["summary"])}</p>
     <p class="src">ที่มา: พระไตรปิฎก {escape(e["source"])} · <a href="/?read={escape(e["ref"])}">อ่านตัวบท</a></p>
+    {ask_html}
     {next_html}
+    {transcript_html}
     <h2>ตอนทั้งหมดของเรื่อง{escape(s["title"])}</h2>
     <ol class="ep-list">{eps}</ol>
     {others_html}
@@ -338,7 +348,7 @@ def episode_page(slug: str) -> HTMLResponse:
     data = {"@graph": [
         {"@type": "VideoObject", "name": title, "description": e["summary"], "thumbnailUrl": [poster],
          "uploadDate": e["uploaded"], "duration": e["duration"], "contentUrl": SITE + e["video"], "inLanguage": "th",
-         "url": url, "isBasedOn": f"พระไตรปิฎกภาษาไทย {e['source']}"},
+         "url": url, "isBasedOn": f"พระไตรปิฎกภาษาไทย {e['source']}", **({"transcript": " ".join(lines)} if lines else {})},
         {"@type": "BreadcrumbList", "itemListElement": [
             {"@type": "ListItem", "position": 1, "name": "ละครสั้น", "item": SITE + "/drama"},
             {"@type": "ListItem", "position": 2, "name": title, "item": url}]}]}

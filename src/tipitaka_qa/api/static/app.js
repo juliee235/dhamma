@@ -638,3 +638,6 @@ showView(startView);
 // a link like /?read=13:521-525 (from an episode page) opens that passage in the reader
 const readKey = new URLSearchParams(location.search).get("read");
 if (readKey && /^\d{1,2}:\d{1,5}(-\d{1,5})?$/.test(readKey)) openReader(readKey);
+// a link like /?q=... (an episode page's "ask next" list) types the question into the box; the reader presses send
+const askQ = new URLSearchParams(location.search).get("q");
+if (askQ) { showView("chat"); input.value = askQ.slice(0, 500); input.dispatchEvent(new Event("input")); input.focus(); }
