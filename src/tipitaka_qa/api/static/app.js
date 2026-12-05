@@ -184,6 +184,44 @@ function renderFinal(ui, d) {
   }
 }
 
+// ---------- an answer whose stream dropped (a phone put the browser to sleep): fetch it by its job id ----------
+const PENDING = "pendingAsk";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const whenVisible = () => document.visibilityState === "visible" ? Promise.resolve() : new Promise((r) => {
+  const f = () => { if (document.visibilityState === "visible") { document.removeEventListener("visibilitychange", f); r(); } };
+  document.addEventListener("visibilitychange", f);
+});
+function savePending(p) { try { localStorage.setItem(PENDING, JSON.stringify(p)); } catch { /* storage unavailable */ } }
+function clearPending() { try { localStorage.removeItem(PENDING); } catch { /* ignore */ } }
+function showSteps(ui, steps) {
+  ui.stepList.replaceChildren(...steps.map((s) => { const li = document.createElement("li"); li.textContent = s.text; return li; }));
+}
+
+// asks the server for the job's answer until it is done; waits while the page is hidden, retries when the network fails
+async function recover(ui, p) {
+  ui.answer.innerHTML = '<span class="typing">กำลังดึงคำตอบที่ค้นค้างไว้</span>';
+  for (let tries = 0; tries < 40; tries++) {
+    await whenVisible();
+    let d;
+    try {
+      const res = await fetch(`/api/chat/${p.id}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: p.question, history: p.history }),
+      });
+      if (res.status === 404) throw new Error((await res.json().catch(() => ({}))).detail || "คำตอบนี้หมดอายุแล้ว กรุณาถามใหม่");
+      if (!res.ok) { await sleep(3000); continue; }
+      d = await res.json();
+    } catch (e) {
+      if (e instanceof TypeError) { await sleep(3000); continue; }   // the network: try again
+      throw e;
+    }
+    if (d.steps?.length) showSteps(ui, d.steps);
+    if (d.status === "done") return d.final;
+    if (d.status === "error") throw new Error(d.error || "เกิดข้อผิดพลาด");
+  }
+  throw new Error("ยังไม่ได้คำตอบ กรุณาลองใหม่");
+}
+
 function setBusy(busy) {
   state.busy = busy;
   sendBtn.disabled = busy;
@@ -198,12 +236,13 @@ async function ask(question) {
   addUser(question);
   const ui = addBot();
   scrollDown(true);
-  let draft = "";
+  let draft = "", pending = null, serverError = false;
+  const history = state.history.slice(-8);
   try {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, history: state.history.slice(-8) }),
+      body: JSON.stringify({ question, history }),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
@@ -211,7 +250,10 @@ async function ask(question) {
     }
     let finished = false;
     for await (const ev of readSSE(res)) {
-      if (ev.event === "step") {
+      if (ev.event === "job") {
+        pending = { id: ev.data.id, question, history, at: Date.now() };
+        savePending(pending);
+      } else if (ev.event === "step") {
         const li = document.createElement("li");
         li.textContent = ev.data.text;
         ui.stepList.append(li);
@@ -233,19 +275,56 @@ async function ask(question) {
         state.history.push({ role: "user", content: question }, { role: "assistant", content: ev.data.history_text });
         finished = true;
       } else if (ev.event === "error") {
+        serverError = true;
         throw new Error(ev.data.message);
       }
     }
     if (!finished) throw new Error("การเชื่อมต่อขาดก่อนได้คำตอบ กรุณาลองใหม่");
+    clearPending();
   } catch (e) {
     cancelAnimationFrame(draftFrame);
-    ui.answer.innerHTML = `<p class="error">${esc(e.message || "เกิดข้อผิดพลาด")}</p>`;
-    ui.steps.querySelector("summary").textContent = "ไม่สำเร็จ";
+    // the stream dropped but the server is still writing: fetch the answer by its job id
+    if (pending && !serverError) await finishPending(ui, pending);
+    else showFailure(ui, e);
   } finally {
     setBusy(false);
     scrollDown();
     loadStats();
   }
+}
+
+function showFailure(ui, e) {
+  ui.answer.classList.remove("checking");
+  ui.answer.innerHTML = `<p class="error">${esc(e.message || "เกิดข้อผิดพลาด")}</p>`;
+  ui.steps.querySelector("summary").textContent = "ไม่สำเร็จ";
+}
+
+async function finishPending(ui, p) {
+  try {
+    const d = await recover(ui, p);
+    renderFinal(ui, d);
+    state.history.push({ role: "user", content: p.question }, { role: "assistant", content: d.history_text });
+  } catch (e) {
+    showFailure(ui, e);
+  }
+  clearPending();
+}
+
+// a question asked before the page was closed or reloaded (within 15 minutes): show it and fetch its answer
+async function resumePending() {
+  let p = null;
+  try { p = JSON.parse(localStorage.getItem(PENDING) || "null"); } catch { /* ignore */ }
+  if (!p || !p.id || Date.now() - (p.at || 0) > 15 * 60 * 1000) { clearPending(); return; }
+  setBusy(true);
+  $("#welcome")?.remove();
+  state.history = p.history || [];
+  addUser(p.question);
+  const ui = addBot();
+  scrollDown(true);
+  await finishPending(ui, p);
+  setBusy(false);
+  scrollDown();
+  loadStats();
 }
 
 // ---------- reader ----------
@@ -631,6 +710,7 @@ $("#font-down").addEventListener("click", () => { sizeStep = applySize(sizeStep 
 $("#font-up").addEventListener("click", () => { sizeStep = applySize(sizeStep + 1, true); });
 
 initWelcome();
+resumePending();
 // an address like /timer opens that tab; the bare site reopens the tab used last
 let startView = location.pathname.slice(1) || "chat";
 if (location.pathname === "/") try { startView = localStorage.getItem("view") || "chat"; } catch { /* ignore */ }

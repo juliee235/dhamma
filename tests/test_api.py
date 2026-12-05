@@ -23,10 +23,33 @@ class Quota:
         return max(0, self.n)
 
 
+class MemJobs:
+    """Stands in for the database-backed job store."""
+    def __init__(self):
+        self.d = {}
+
+    def create(self, jid):
+        self.d[jid] = {"id": jid, "status": "running", "steps": "[]", "beat": server._now_ms(), "claims": 0}
+
+    def update(self, jid, **f):
+        self.d[jid].update(f, beat=server._now_ms())
+
+    def get(self, jid):
+        return dict(self.d[jid]) if jid in self.d else None
+
+    def claim(self, jid):
+        j = self.d.get(jid)
+        if j and j["status"] == "running" and j["beat"] < server._now_ms() - server.STALE_MS and j["claims"] < server.MAX_CLAIMS:
+            j.update(beat=server._now_ms(), claims=j["claims"] + 1)
+            return True
+        return False
+
+
 @pytest.fixture(autouse=True)
 def _no_counting(monkeypatch):
     monkeypatch.setattr(server, "count_answer", lambda: None)   # tests must not touch the site's answer count
     monkeypatch.setattr(server, "site_budget", Quota(1000))       # nor the site-wide daily budget
+    monkeypatch.setattr(server, "jobs", MemJobs())                # nor the database's job store
 
 
 def _events(text: str) -> list[tuple[str, dict]]:
@@ -68,14 +91,33 @@ def test_chat_streams_steps_tokens_and_verified_final(monkeypatch):
     r = client.post("/api/chat", json={"question": " ถาม ", "history": [{"role": "user", "content": "ก่อนหน้า"}]})
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
     events = _events(r.text)
-    assert [e for e, _ in events] == ["step", "token", "final"]
-    assert events[0][1]["text"] == "ค้นหา “สติ”"
-    final = events[2][1]
+    assert [e for e, _ in events] == ["job", "step", "token", "final"]
+    jid = events[0][1]["id"]
+    assert events[1][1]["text"] == "ค้นหา “สติ”"
+    final = events[3][1]
     assert final["answer"] == "มีสติหายใจออก ⟦0⟧ และ ⟦1⟧"
     assert final["citations"] == [["10:274"], ["10:999"]]
     assert final["cards"]["10:274"]["status"] == "verified"
     assert final["cards"]["10:999"]["status"] == "invalid"
     assert final["history_text"] == answer
+    # the answer was also kept, for a page whose stream dropped
+    kept = client.post(f"/api/chat/{jid}", json={"question": "ถาม"}).json()
+    assert kept["status"] == "done" and kept["final"] == final and kept["steps"][0]["text"] == "ค้นหา “สติ”"
+
+
+def test_resume_takes_over_a_job_whose_writer_went_quiet(monkeypatch):
+    def fake_stream(question, history):
+        assert question == "ถาม" and history == [{"role": "user", "content": "ก่อนหน้า"}]
+        yield {"type": "final", "result": verify("ตอบ", [], lookup=lambda refs: {}), "steps": 0}
+
+    monkeypatch.setattr("tipitaka_qa.agent.core.stream_ask", fake_stream)
+    server.jobs.create("a" * 32)
+    server.jobs.d["a" * 32]["beat"] -= server.STALE_MS + 1         # its server was frozen a while ago
+    r = client.post("/api/chat/" + "a" * 32, json={"question": "ถาม", "history": [{"role": "user", "content": "ก่อนหน้า"}]})
+    assert r.status_code == 200 and r.json()["status"] == "done" and r.json()["final"]["history_text"] == "ตอบ"
+    assert server.jobs.d["a" * 32]["claims"] == 1
+    assert client.post("/api/chat/" + "b" * 32, json={"question": "ถาม"}).status_code == 404   # unknown or expired
+    assert client.post("/api/chat/not-an-id", json={"question": "ถาม"}).status_code == 404
 
 
 def test_chat_error_becomes_error_event(monkeypatch):

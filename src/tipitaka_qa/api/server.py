@@ -19,6 +19,10 @@ import re
 import hashlib
 import hmac
 import ipaddress
+import queue
+import threading
+import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Literal
@@ -58,6 +62,7 @@ def _ensure_schema() -> None:
     global _schema_ready
     if not _schema_ready:
         q.get_driver().execute_query("CREATE CONSTRAINT ratelimit_key IF NOT EXISTS FOR (r:RateLimit) REQUIRE r.key IS UNIQUE")
+        q.get_driver().execute_query("CREATE CONSTRAINT chatjob_id IF NOT EXISTS FOR (j:ChatJob) REQUIRE j.id IS UNIQUE")
         _schema_ready = True
 
 
@@ -117,6 +122,59 @@ def forget_old_limits() -> None:
     q.get_driver().execute_query("MATCH (r:RateLimit) WHERE r.day < $day DELETE r", day=today())
 
 
+# ---------- answers being written (in Neo4j), so a page that lost its live stream can still get the answer ----------
+# A phone that puts the browser to sleep drops the stream; the answer is written by its own thread, not by the stream,
+# and kept here. Only the steps shown, the finished answer and a heartbeat are kept, never the question; a job is
+# deleted two hours after it starts. If a job's writer goes quiet (its server instance was stopped or frozen), the
+# page's next request writes the answer itself (see resume()).
+
+JOB_TTL_MS = 2 * 3600 * 1000
+STALE_MS = 60_000          # no step or token for this long: the writer is gone (a step can take ~20 s)
+MAX_CLAIMS = 2             # how many times a job may be taken over
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class Jobs:
+    def _run(self, cypher: str, **kw):
+        return q.get_driver().execute_query(cypher, **kw).records
+
+    def create(self, jid: str) -> None:
+        now = _now_ms()
+        self._run("CREATE (j:ChatJob {id: $id, status: 'running', steps: '[]', beat: $now, created: $now, claims: 0})",
+                  id=jid, now=now)
+        self._run("MATCH (o:ChatJob) WHERE o.created < $cut DETACH DELETE o", cut=now - JOB_TTL_MS)
+
+    def update(self, jid: str, **fields) -> None:
+        self._run("MATCH (j:ChatJob {id: $id}) SET j += $f, j.beat = $now", id=jid, f=fields, now=_now_ms())
+
+    def get(self, jid: str) -> dict | None:
+        rec = self._run("MATCH (j:ChatJob {id: $id}) RETURN j", id=jid)
+        return dict(rec[0]["j"]) if rec else None
+
+    def claim(self, jid: str) -> bool:
+        """Take over a running job whose writer went quiet: one taker at a time (the SET locks the node)."""
+        now = _now_ms()
+        return bool(self._run(
+            "MATCH (j:ChatJob {id: $id}) WHERE j.status = 'running' AND j.beat < $stale AND j.claims < $max "
+            "SET j.beat = $now, j.claims = j.claims + 1 RETURN j.id", id=jid, stale=now - STALE_MS, max=MAX_CLAIMS, now=now))
+
+
+jobs = Jobs()
+
+
+def _save(jid: str | None, **fields) -> None:
+    """Record progress; a database hiccup must not stop the live answer, so it is only logged."""
+    if jid is None:
+        return
+    try:
+        jobs.update(jid, **fields)
+    except Exception:
+        log.exception("could not record the answer's progress")
+
+
 # ---------- payloads ----------
 
 def tokenize_answer(raw: str) -> tuple[str, list[list[str]]]:
@@ -154,23 +212,59 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def chat_events(question: str, history: list[dict]) -> Iterator[str]:
+CHAT_ERROR = "เกิดข้อผิดพลาดระหว่างค้นคว้า กรุณาลองใหม่อีกครั้ง"
+
+
+def write_answer(jid: str | None, question: str, history: list[dict], out: queue.Queue | None = None) -> None:
+    """Write the answer of job `jid`, recording its steps and the result. `out` gets each SSE event for the live
+    stream, then None; it runs on its own thread, so the answer is finished even if the page stops listening."""
     from tipitaka_qa.agent.core import stream_ask
 
+    def send(event: str, data: dict) -> None:
+        if out is not None:
+            out.put(_sse(event, data))
+
+    steps: list[dict] = []
+    beat = time.monotonic()
     try:
         for ev in stream_ask(question, history):
-            if ev["type"] == "tool_call":
-                yield _sse("step", {"tool": ev["name"], "text": describe_call(ev["name"], ev["args"])})
-            elif ev["type"] == "notice":
-                yield _sse("step", {"tool": "notice", "text": ev["text"]})
+            if ev["type"] in ("tool_call", "notice"):
+                steps.append({"tool": ev["name"], "text": describe_call(ev["name"], ev["args"])} if ev["type"] == "tool_call"
+                             else {"tool": "notice", "text": ev["text"]})
+                send("step", steps[-1])
+                _save(jid, steps=json.dumps(steps, ensure_ascii=False)); beat = time.monotonic()
             elif ev["type"] == "token":
-                yield _sse("token", {"text": ev["text"]})
+                send("token", {"text": ev["text"]})
+                if time.monotonic() - beat > 10:
+                    _save(jid); beat = time.monotonic()   # a heartbeat while the model writes
             elif ev["type"] == "final":
-                yield _sse("final", final_payload(ev["result"], ev["steps"]))
+                payload = final_payload(ev["result"], ev["steps"])
+                send("final", payload)
+                _save(jid, status="done", final=json.dumps(payload, ensure_ascii=False))
                 count_answer()
+                return
+        raise RuntimeError("the agent stopped without an answer")
     except Exception:
         log.exception("chat failed")
-        yield _sse("error", {"message": "เกิดข้อผิดพลาดระหว่างค้นคว้า กรุณาลองใหม่อีกครั้ง"})
+        send("error", {"message": CHAT_ERROR})
+        _save(jid, status="error", error=CHAT_ERROR)
+    finally:
+        if out is not None:
+            out.put(None)
+
+
+def relay(jid: str | None, out: queue.Queue) -> Iterator[str]:
+    """The live stream: the job's id first (the page keeps it, to ask for the answer if the stream drops), then the
+    writer's events as they come."""
+    if jid is not None:
+        yield _sse("job", {"id": jid})
+    while (item := out.get()) is not None:
+        yield item
+
+
+def job_view(j: dict) -> dict:
+    return {"status": j["status"], "steps": json.loads(j.get("steps") or "[]"),
+            "final": json.loads(j["final"]) if j.get("final") else None, "error": j.get("error")}
 
 
 # ---------- app ----------
@@ -515,11 +609,37 @@ def chat(body: ChatIn, request: Request) -> StreamingResponse:
     if not site_ok:
         raise HTTPException(429, "วันนี้มีผู้ถามครบจำนวนที่เว็บรับได้แล้ว พรุ่งนี้มาถามต่อได้นะ")
     history = [t.model_dump() for t in body.history][-MAX_HISTORY_MESSAGES:]
-    return StreamingResponse(
-        chat_events(body.question.strip(), history),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    jid = uuid.uuid4().hex
+    try:
+        jobs.create(jid)
+    except Exception:
+        log.exception("could not create the job; answering live only")
+        jid = None
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=write_answer, args=(jid, body.question.strip(), history, out), daemon=True).start()
+    return StreamingResponse(relay(jid, out), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/chat/{jid}")
+def resume(jid: str, body: ChatIn) -> dict:
+    """The answer of a job, for a page whose live stream dropped. The page sends its question again (the server
+    never stored it). Waits up to ~20 s while the job is being written; if its writer has gone quiet, this request
+    writes the answer itself. A taken-over job is not counted against the daily limit a second time."""
+    if not re.fullmatch(r"[0-9a-f]{32}", jid):
+        raise HTTPException(404, "ไม่พบคำถามนี้")
+    deadline = time.monotonic() + 20
+    while True:
+        j = jobs.get(jid)
+        if j is None:
+            raise HTTPException(404, "คำตอบนี้หมดอายุแล้ว กรุณาถามใหม่")
+        if j["status"] != "running" or time.monotonic() > deadline:
+            return job_view(j)
+        if jobs.claim(jid):
+            history = [t.model_dump() for t in body.history][-MAX_HISTORY_MESSAGES:]
+            write_answer(jid, body.question.strip(), history)
+            return job_view(jobs.get(jid) or {"status": "error", "error": CHAT_ERROR})
+        time.sleep(1)
 
 
 def main() -> None:
